@@ -1,0 +1,7 @@
+{
+  "uuid": "stiva@andreae75",
+  "name": "Stiva",
+  "description": "Tiene i riquadri di Stiva sul desktop, dietro le finestre.",
+  "shell-version": ["50"],
+  "url": "https://github.com/andreae75/stiva"
+}
