@@ -16,6 +16,11 @@ fn main() -> gtk::glib::ExitCode {
         .application_id("io.github.andreae75.Stiva")
         .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
         .build();
+    // `stiva --info`: solo la finestra delle informazioni, lanciata dall'icona nella barra.
+    if std::env::args().any(|a| a == "--info") {
+        app.connect_activate(finestra::informazioni);
+        return app.run_with_args(&["stiva"]);
+    }
     app.connect_activate(finestra::apri);
     app.run()
 }

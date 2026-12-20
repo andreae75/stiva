@@ -27,6 +27,9 @@ flowboxchild:hover .stiva-togli { opacity: 1; }
 .stiva-riquadro list, .stiva-riquadro entry { background: transparent; color: #f0f0f0; }
 ";
 
+/// Inizio del testo che accompagna una voce trascinata fra riquadri.
+const PREFISSO: &str = "stiva-voce:";
+
 /// Una riga dell'elenco del +: nome, indirizzo, icona.
 type Scelta = (String, String, Option<gio::Icon>);
 
@@ -70,6 +73,20 @@ pub fn apri(app: &gtk::Application) {
     for numero in ci_sono {
         crea(app, numero);
     }
+}
+
+/// La finestra delle informazioni.
+pub fn informazioni(app: &gtk::Application) {
+    let finestra = gtk::AboutDialog::builder()
+        .application(app)
+        .program_name("Stiva")
+        .version(env!("CARGO_PKG_VERSION"))
+        .comments("Riquadri sul desktop per tenere in ordine file, dischi e programmi.")
+        .website("https://github.com/andreae75/stiva")
+        .license_type(gtk::License::MitX11)
+        .authors(["andreae75"])
+        .build();
+    finestra.present();
 }
 
 /// Un riquadro in più, vuoto.
@@ -263,6 +280,29 @@ fn crea(app: &gtk::Application, numero: u32) {
         }
     });
     corpo.add_controller(lascia);
+
+    // Una voce che arriva da un altro riquadro.
+    let da_riquadro = gtk::DropTarget::new(String::static_type(), gdk::DragAction::MOVE);
+    da_riquadro.connect_drop({
+        let riquadro = riquadro.clone();
+        move |_, valore, _, _| {
+            let Some((origine, uri)) = valore
+                .get::<String>()
+                .ok()
+                .and_then(|t| t.strip_prefix(PREFISSO).and_then(|r| r.split_once('\n')).map(|(n, u)| (n.to_string(), u.to_string())))
+            else {
+                return false;
+            };
+            if origine == riquadro.numero.to_string() || riquadro.voci.borrow().dischi() {
+                return false;
+            }
+            riquadro.voci.borrow_mut().aggiungi(&uri);
+            riquadro.salva();
+            riquadro.mostra();
+            true
+        }
+    });
+    corpo.add_controller(da_riquadro);
 
     // L'angolo in basso a destra ridimensiona.
     let angolo = gtk::Image::from_icon_name("list-drag-handle-symbolic");
@@ -467,9 +507,10 @@ impl Riquadro {
         togli.set_valign(gtk::Align::Start);
         let riquadro = self.clone();
         let uri = uri.to_string();
+        let uri_togli = uri.clone();
         togli.connect_clicked(move |_| {
             let riquadro = riquadro.clone();
-            let uri = uri.clone();
+            let uri = uri_togli.clone();
             // Dopo il clic: non si distrugge il bottone mentre lo si sta premendo.
             glib::idle_add_local_once(move || {
                 riquadro.togli(&uri);
@@ -479,6 +520,30 @@ impl Riquadro {
 
         let casella = gtk::Overlay::new();
         casella.set_child(Some(&dentro));
+        if si_toglie {
+            // Una voce si trascina in un altro riquadro: parte come testo nostro, non come file,
+            // così Files e le altre applicazioni non la prendono né la cancellano.
+            let dato = format!("{PREFISSO}{}\n{uri}", self.numero);
+            let tira = gtk::DragSource::new();
+            tira.set_actions(gdk::DragAction::MOVE);
+            tira.set_content(Some(&gdk::ContentProvider::for_value(&dato.to_value())));
+            tira.connect_drag_end({
+                let riquadro = self.clone();
+                let uri = uri.clone();
+                move |_, _, spostata| {
+                    if spostata {
+                        let riquadro = riquadro.clone();
+                        let uri = uri.clone();
+                        glib::idle_add_local_once(move || {
+                            riquadro.voci.borrow_mut().togli(&uri);
+                            riquadro.salva();
+                            riquadro.mostra();
+                        });
+                    }
+                }
+            });
+            casella.add_controller(tira);
+        }
         if si_toglie {
             casella.add_overlay(&togli);
         }

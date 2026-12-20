@@ -3,6 +3,9 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
+import St from 'gi://St';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 export default class Stiva extends Extension {
@@ -14,6 +17,7 @@ export default class Stiva extends Extension {
             if (finestra.get_window_type() === Meta.WindowType.NORMAL && this._client?.owns_window(finestra))
                 this._prendi(finestra);
         });
+        this._icona();
         // All'avvio della sessione il resto della Shell non è ancora pronto.
         this._attesa = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             this._attesa = 0;
@@ -29,18 +33,62 @@ export default class Stiva extends Extension {
         global.window_manager.disconnect(this._mappa);
         for (const finestra of [...this._finestre.keys()])
             this._lascia(finestra);
-        this._client?.get_subprocess().force_exit();
+        const client = this._client;
         this._client = null;
+        client?.get_subprocess().force_exit();
+        this._indicatore?.destroy();
+        this._indicatore = null;
+    }
+
+    // L'icona nella barra in alto: informazioni e uscita.
+    _icona() {
+        this._indicatore = new PanelMenu.Button(0.0, 'Stiva', false);
+        this._indicatore.add_child(new St.Icon({icon_name: 'view-grid-symbolic', style_class: 'system-status-icon'}));
+        this._indicatore.menu.addAction('Informazioni su Stiva', () => this._informazioni());
+        this._voce = this._indicatore.menu.addAction('Esci da Stiva', () => {
+            if (this._client)
+                this._client.get_subprocess().force_exit();
+            else
+                this._avvia();
+        });
+        Main.panel.addToStatusArea(this.uuid, this._indicatore);
+    }
+
+    _aggiorna() {
+        this._voce?.label.set_text(this._client ? 'Esci da Stiva' : 'Avvia Stiva');
+    }
+
+    // La finestra delle informazioni è un'altra copia del programma: non è un riquadro.
+    _informazioni() {
+        try {
+            Gio.Subprocess.new([this._programma(), '--info'], Gio.SubprocessFlags.NONE);
+        } catch (e) {
+            console.error(`Stiva non mostra le informazioni: ${e.message}`);
+        }
+    }
+
+    _programma() {
+        return GLib.build_filenamev([GLib.get_home_dir(), '.local', 'bin', 'stiva']);
     }
 
     _avvia() {
-        const programma = GLib.build_filenamev([GLib.get_home_dir(), '.local', 'bin', 'stiva']);
+        const programma = this._programma();
         const lanciatore = new Gio.SubprocessLauncher({flags: Gio.SubprocessFlags.NONE});
         try {
             this._client = Meta.WaylandClient.new_subprocess(global.context, lanciatore, [programma]);
         } catch (e) {
             console.error(`Stiva non parte: ${e.message}`);
+            return;
         }
+        // Se il programma si chiude, l'icona offre di riavviarlo.
+        const processo = this._client.get_subprocess();
+        processo.wait_async(null, () => {
+            if (this._client?.get_subprocess() === processo) {
+                this._client = null;
+                this._aggiorna();
+            }
+        });
+        this._aggiorna();
     }
 
     _prendi(finestra) {
