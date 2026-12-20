@@ -43,6 +43,10 @@ struct Riquadro {
 }
 
 pub fn apri(app: &gtk::Application) {
+    // Già aperta: un altro avvio arriva qui, e i riquadri ci sono già.
+    if !app.windows().is_empty() {
+        return;
+    }
     if let Some(schermo) = gdk::Display::default() {
         let css = gtk::CssProvider::new();
         css.load_from_string(CSS);
@@ -80,6 +84,7 @@ pub fn informazioni(app: &gtk::Application) {
     let finestra = gtk::AboutDialog::builder()
         .application(app)
         .program_name("Stiva")
+        .logo_icon_name("io.github.andreae75.Stiva")
         .version(env!("CARGO_PKG_VERSION"))
         .comments("Riquadri sul desktop per tenere in ordine file, dischi e programmi.")
         .website("https://github.com/andreae75/stiva")

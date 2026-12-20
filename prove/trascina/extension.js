@@ -30,6 +30,11 @@ export default class Prova extends Extension {
             passo(60, () => vai(147 + i * 22, 195 + i * 2));
         passo(400, () => bottone(Clutter.ButtonState.RELEASED));
         passo(1500, () => foto('dopo'));
+        const conta = quando => console.log(`PROVA riquadri ${quando}: ` + finestre().filter(w => w.skip_taskbar && /^Stiva \d+$/.test(w.title)).length);
+        passo(500, () => conta('prima del secondo avvio'));
+        passo(100, () => GLib.spawn_command_line_async(GLib.getenv('HOME') + '/.local/bin/stiva'));
+        passo(100, () => GLib.spawn_command_line_async(GLib.getenv('HOME') + '/.local/bin/stiva'));
+        passo(3500, () => conta('dopo due avvii in piu'));
         for (const [quando, f] of passi)
             GLib.timeout_add(GLib.PRIORITY_DEFAULT, quando, () => { f(); return GLib.SOURCE_REMOVE; });
     }
