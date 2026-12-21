@@ -11,6 +11,7 @@ cp "$r/target/release/stiva" "$s/home/.local/bin/"
 cp "$r/estensione/"* "$s/data/gnome-shell/extensions/stiva@andreae75/"
 cp -r "$r/prove/prova@andreae75" "$s/data/gnome-shell/extensions/"
 [ -n "$PROVA_TRASCINA" ] && cp "$r/prove/trascina/"* "$s/data/gnome-shell/extensions/prova@andreae75/"
+[ -n "$PROVA_SCATTI" ] && cp "$r/prove/foto/"* "$s/data/gnome-shell/extensions/prova@andreae75/"
 echo appunti > "$s/home/Desktop/appunti.txt"
 # Tre voci pronte: un programma di prova che lascia un segno, una cartella, un file sparito.
 mkdir -p "$s/config/stiva" "$s/home/Documenti di prova"
@@ -42,9 +43,11 @@ cat > "$s/bus.conf" <<B
 B
 env -i PATH="$PATH" LANG=it_IT.UTF-8 HOME="$s/home" XDG_RUNTIME_DIR="$s/run" XDG_CONFIG_HOME="$s/config" \
     XDG_DATA_HOME="$s/data" XDG_CACHE_HOME="$s/cache" XDG_CURRENT_DESKTOP=ubuntu:GNOME GSETTINGS_BACKEND=keyfile \
-    GDK_DEBUG=no-portals GTK_A11Y=none PROVA_FOTO="$s/foto" \
-    dbus-run-session --config-file="$s/bus.conf" -- \
-    timeout ${PROVA_TEMPO:-65} gnome-shell --headless --virtual-monitor 1280x800 --wayland-display stiva-prova > "$s/shell.log" 2>&1 || true
+    GDK_DEBUG=no-portals GTK_A11Y=none PROVA_FOTO="$s/foto" PROVA_SCATTI="$PROVA_SCATTI" PROVA_COMANDI="$PROVA_COMANDI" \
+    dbus-run-session --config-file="$s/bus.conf" -- sh -c '
+    # PROVA_COMANDI: uno script lanciato dentro la sessione (con il suo bus), dopo i secondi che dice la prima riga.
+    if [ -n "$PROVA_COMANDI" ]; then (sleep "$(head -1 "$PROVA_COMANDI" | tr -dc 0-9)"; sh "$PROVA_COMANDI" > "$PROVA_FOTO/../comandi.log" 2>&1) & fi
+    exec timeout '"${PROVA_TEMPO:-65}"' gnome-shell --headless --virtual-monitor 1280x800 --wayland-display stiva-prova' > "$s/shell.log" 2>&1 || true
 grep -E 'PROVA|Stiva|stiva|JS ERROR' "$s/shell.log" | head -40
 echo "segno: $(cat "$s/segno" 2>/dev/null || echo nessuno)"
 echo desktop: $(ls "$s/home/Desktop"); echo Stiva: $(ls "$s/home/Stiva" 2>/dev/null)

@@ -114,16 +114,21 @@ impl Voci {
         self.elenco.retain(|v| v != uri);
     }
 
+    /// Il contenuto del file, come lo scrive `salva`.
+    pub fn testo(&self) -> String {
+        let voci: String = self.elenco.iter().map(|v| format!("{v}\n")).collect();
+        let segno = if self.dischi { "#! dischi\n" } else { "" };
+        let vista = self.vista.nome().map(|n| format!("#! vista {n}\n")).unwrap_or_default();
+        format!("# {}\n{segno}{vista}{voci}", self.titolo)
+    }
+
     /// Scrive su un file di passaggio e lo rinomina, per non lasciarne uno a metà.
     pub fn salva(&self) -> io::Result<()> {
         if let Some(cartella) = self.file.parent().filter(|c| !c.as_os_str().is_empty()) {
             fs::create_dir_all(cartella)?;
         }
         let nuovo = Path::new(&self.file).with_extension("nuovo");
-        let voci: String = self.elenco.iter().map(|v| format!("{v}\n")).collect();
-        let segno = if self.dischi { "#! dischi\n" } else { "" };
-        let vista = self.vista.nome().map(|n| format!("#! vista {n}\n")).unwrap_or_default();
-        fs::write(&nuovo, format!("# {}\n{segno}{vista}{voci}", self.titolo))?;
+        fs::write(&nuovo, self.testo())?;
         fs::rename(nuovo, &self.file)
     }
 }
@@ -142,8 +147,15 @@ pub fn numeri(cartella: &Path) -> Vec<u32> {
 /// Sposta un file o una cartella dentro `cartella`, senza mai coprire quello che c'è:
 /// se il nome è preso diventa «nome (2).est». Restituisce dove è finito.
 pub fn sposta(file: &Path, cartella: &Path) -> io::Result<PathBuf> {
-    let nome = file.file_name().ok_or(io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(cartella)?;
+    let arrivo = libero(file, cartella)?;
+    fs::rename(file, &arrivo)?;
+    Ok(arrivo)
+}
+
+/// Dove andrebbe `file` dentro `cartella` senza coprire niente: «nome (2).est» se il nome è preso.
+pub fn libero(file: &Path, cartella: &Path) -> io::Result<PathBuf> {
+    let nome = file.file_name().ok_or(io::ErrorKind::InvalidInput)?;
     let mut arrivo = cartella.join(nome);
     let base = Path::new(nome);
     let mut n = 1;
@@ -157,7 +169,6 @@ pub fn sposta(file: &Path, cartella: &Path) -> io::Result<PathBuf> {
         }
         arrivo = cartella.join(nuovo);
     }
-    fs::rename(file, &arrivo)?;
     Ok(arrivo)
 }
 
