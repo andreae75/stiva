@@ -1,6 +1,8 @@
 //! I riquadri: un file ciascuno in `~/.config/stiva/riquadri/`, con il numero per nome.
 //! La prima riga è `# nome`, poi un indirizzo per riga. Una riga `#! dischi` dice che
 //! il riquadro è dei dischi: mostra quelli montati e non ha voci sue da cambiare.
+//! Una riga `#! vista elenco` o `#! vista dettagli` dice come si vedono le voci;
+//! senza, a griglia.
 
 use std::fs;
 use std::io;
@@ -11,6 +13,38 @@ pub struct Voci {
     titolo: String,
     elenco: Vec<String>,
     dischi: bool,
+    vista: Vista,
+}
+
+/// Come si vedono le voci di un riquadro.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Vista {
+    /// Icone grandi con il nome sotto.
+    #[default]
+    Griglia,
+    /// Una riga per voce: icona piccola e nome.
+    Elenco,
+    /// Una riga per voce con tipo, dimensione e data.
+    Dettagli,
+}
+
+impl Vista {
+    /// La vista dopo questa, a giro.
+    pub fn seguente(self) -> Self {
+        match self {
+            Vista::Griglia => Vista::Elenco,
+            Vista::Elenco => Vista::Dettagli,
+            Vista::Dettagli => Vista::Griglia,
+        }
+    }
+
+    fn nome(self) -> Option<&'static str> {
+        match self {
+            Vista::Griglia => None,
+            Vista::Elenco => Some("elenco"),
+            Vista::Dettagli => Some("dettagli"),
+        }
+    }
 }
 
 impl Voci {
@@ -20,7 +54,12 @@ impl Voci {
         // Un indirizzo non comincia mai con '#'.
         let elenco = testo.lines().filter(|r| !r.is_empty() && !r.starts_with('#')).map(str::to_string).collect();
         let dischi = testo.lines().any(|r| r == "#! dischi");
-        Voci { file, titolo, elenco, dischi }
+        let vista = match testo.lines().find_map(|r| r.strip_prefix("#! vista ")) {
+            Some("elenco") => Vista::Elenco,
+            Some("dettagli") => Vista::Dettagli,
+            _ => Vista::Griglia,
+        };
+        Voci { file, titolo, elenco, dischi, vista }
     }
 
     pub fn titolo(&self) -> &str {
@@ -41,6 +80,14 @@ impl Voci {
 
     pub fn imposta_dischi(&mut self, si: bool) {
         self.dischi = si;
+    }
+
+    pub fn vista(&self) -> Vista {
+        self.vista
+    }
+
+    pub fn imposta_vista(&mut self, vista: Vista) {
+        self.vista = vista;
     }
 
     pub fn elenco(&self) -> &[String] {
@@ -75,7 +122,8 @@ impl Voci {
         let nuovo = Path::new(&self.file).with_extension("nuovo");
         let voci: String = self.elenco.iter().map(|v| format!("{v}\n")).collect();
         let segno = if self.dischi { "#! dischi\n" } else { "" };
-        fs::write(&nuovo, format!("# {}\n{segno}{voci}", self.titolo))?;
+        let vista = self.vista.nome().map(|n| format!("#! vista {n}\n")).unwrap_or_default();
+        fs::write(&nuovo, format!("# {}\n{segno}{vista}{voci}", self.titolo))?;
         fs::rename(nuovo, &self.file)
     }
 }
@@ -142,6 +190,12 @@ mod prove {
         w.salva().unwrap();
         let d = Voci::leggi(file.clone());
         assert_eq!((d.dischi(), d.titolo(), d.elenco().len()), (true, "Lavoro", 1));
+        assert_eq!(d.vista(), Vista::Griglia);
+        w.imposta_vista(Vista::Griglia.seguente().seguente());
+        w.salva().unwrap();
+        let e = Voci::leggi(file.clone());
+        assert_eq!((e.vista(), e.dischi(), e.elenco().len()), (Vista::Dettagli, true, 1));
+        assert_eq!(Vista::Dettagli.seguente(), Vista::Griglia);
         fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 

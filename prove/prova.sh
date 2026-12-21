@@ -23,6 +23,12 @@ printf '[Desktop Entry]\nType=Application\nName=Lascia un segno\nIcon=utilities-
 printf '%s\n' "file://$s/home/segno.desktop" "file://$s/home/Documenti%20di%20prova" "file://$s/home/sparito.txt" > "$s/config/stiva/voci"
 if [ -n "$PROVA_TRASCINA" ]; then mkdir -p "$s/config/stiva/riquadri"
   printf '# Uno\nfile://%s\n' "$s/home/Documenti%20di%20prova" > "$s/config/stiva/riquadri/1"; printf '# Due\n' > "$s/config/stiva/riquadri/2"; fi
+if [ -n "$PROVA_VISTE" ]; then mkdir -p "$s/config/stiva/riquadri"
+  for v in 1:griglia 2:elenco 3:dettagli; do n=${v%%:*}; printf '# %s\n#! vista %s\nfile://%s\nfile://%s\nfile://%s\n' "${v#*:}" "${v#*:}" \
+    "$s/home/segno.desktop" "$s/home/Documenti%20di%20prova" "$s/home/Desktop/appunti.txt" > "$s/config/stiva/riquadri/$n"; done; fi
+if [ -n "$PROVA_COLORI" ]; then printf '[Stiva]\nnuovi=2\ncolore_1=blu\ncolore_2=chiaro\ncolore_3=verde\n' > "$s/config/stiva/impostazioni.ini"
+  # Un file nuovo sul desktop a prova avviata: deve finire nel riquadro 2.
+  (sleep 25; echo nuovo > "$s/home/Desktop/nuovo.txt") & fi
 if [ -n "$PROVA_DISCHI" ]; then mkdir -p "$s/config/stiva/riquadri"; printf '# Dischi\n#! dischi\n' > "$s/config/stiva/riquadri/1"; fi
 cat > "$s/config/glib-2.0/settings/keyfile" <<K
 [org/gnome/shell]

@@ -2,6 +2,7 @@
 //! a tenerlo dietro le finestre è l'estensione di GNOME in `estensione/`.
 
 mod finestra;
+mod impostazioni;
 mod voci;
 
 fn main() -> gtk::glib::ExitCode {

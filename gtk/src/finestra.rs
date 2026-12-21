@@ -2,18 +2,27 @@
 //! le scambierebbe per riquadri; l'elenco dei programmi sta dentro la finestra.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
-use std::rc::Rc;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::rc::{Rc, Weak};
 
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib, pango};
 
-use crate::voci::{Voci, numeri, sposta};
+use crate::impostazioni::{COLORI, Impostazioni};
+use crate::voci::{Vista, Voci, numeri, sposta};
 
 const CSS: &str = "
 window.stiva { background: transparent; box-shadow: none; }
 .stiva-riquadro { background: rgba(24,24,28,0.72); color: #f0f0f0;
     border: 1px solid rgba(255,255,255,0.18); border-radius: 14px; }
+.stiva-grigio { background: rgba(88,88,96,0.74); }
+.stiva-blu { background: rgba(26,62,126,0.74); }
+.stiva-verde { background: rgba(28,98,58,0.74); }
+.stiva-rosso { background: rgba(136,28,36,0.74); }
+.stiva-arancione { background: rgba(166,84,10,0.76); }
+.stiva-viola { background: rgba(88,40,128,0.74); }
+.stiva-chiaro { background: rgba(246,245,244,0.86); color: #1e1e1e; border-color: rgba(0,0,0,0.15); }
 .stiva-testata { padding: 4px 6px 4px 12px; font-weight: bold;
     border-bottom: 1px solid rgba(255,255,255,0.12); }
 .stiva-testata button, .stiva-testata button:backdrop { min-height: 24px; min-width: 24px; padding: 0;
@@ -22,10 +31,26 @@ window.stiva { background: transparent; box-shadow: none; }
 .stiva-testata:hover button.stiva-rado, .stiva-testata button.destructive-action { opacity: 1; }
 .stiva-angolo { min-width: 16px; min-height: 16px; opacity: 0.45; }
 .stiva-riquadro flowboxchild { padding: 4px; border-radius: 8px; }
+.stiva-righe flowboxchild { padding: 2px 6px; }
+.stiva-sotto { font-size: smaller; opacity: 0.65; }
 .stiva-togli { min-width: 18px; min-height: 18px; padding: 0; opacity: 0; }
 flowboxchild:hover .stiva-togli { opacity: 1; }
 .stiva-riquadro list, .stiva-riquadro entry { background: transparent; color: #f0f0f0; }
+.stiva-chiaro .stiva-testata button, .stiva-chiaro .stiva-testata button:backdrop,
+.stiva-chiaro list, .stiva-chiaro entry { color: #1e1e1e; }
+.stiva-chiaro .stiva-testata { border-bottom-color: rgba(0,0,0,0.12); }
 ";
+
+thread_local! {
+    /// I riquadri aperti, per le impostazioni che cambiano e per i file nuovi del desktop.
+    static RIQUADRI: RefCell<Vec<Weak<Riquadro>>> = RefCell::default();
+    /// I file che Stiva stessa rimette sul desktop: non sono file nuovi da prendere.
+    static RIMESSI: RefCell<HashSet<PathBuf>> = RefCell::default();
+    /// I file nuovi del desktop che si stanno ancora scrivendo.
+    static IN_ARRIVO: RefCell<HashSet<PathBuf>> = RefCell::default();
+    /// Chi guarda il file delle impostazioni e il desktop: finché c'è, guarda.
+    static SORVEGLIANTI: RefCell<Vec<gio::FileMonitor>> = RefCell::default();
+}
 
 /// Inizio del testo che accompagna una voce trascinata fra riquadri.
 const PREFISSO: &str = "stiva-voce:";
@@ -40,6 +65,8 @@ struct Riquadro {
     pagine: gtk::Stack,
     vuoto: gtk::Label,
     piu: gtk::Button,
+    vista: gtk::Button,
+    corpo: gtk::Box,
 }
 
 pub fn apri(app: &gtk::Application) {
@@ -76,6 +103,88 @@ pub fn apri(app: &gtk::Application) {
     }
     for numero in ci_sono {
         crea(app, numero);
+    }
+    sorveglia();
+}
+
+/// Le impostazioni scritte dalla Plancia, lette adesso.
+fn impostazioni() -> Impostazioni {
+    Impostazioni::leggi(&cartella().join("impostazioni.ini"))
+}
+
+/// I riquadri ancora aperti.
+fn aperti() -> Vec<Rc<Riquadro>> {
+    RIQUADRI.with_borrow(|r| r.iter().filter_map(Weak::upgrade).collect())
+}
+
+/// Guarda il file delle impostazioni (i colori cambiano subito) e il desktop
+/// (i file nuovi vanno nel riquadro scelto nella Plancia).
+fn sorveglia() {
+    let mut sorveglianti = Vec::new();
+    let file = gio::File::for_path(cartella().join("impostazioni.ini"));
+    match file.monitor_file(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE) {
+        Ok(m) => {
+            m.connect_changed(|_, _, _, _| {
+                let imp = impostazioni();
+                for r in aperti() {
+                    r.colora(&imp);
+                }
+            });
+            sorveglianti.push(m);
+        }
+        Err(e) => eprintln!("Stiva non riesce a guardare le impostazioni: {e}"),
+    }
+    if let Some(scrivania) = scrivania() {
+        let cartella = gio::File::for_path(scrivania);
+        match cartella.monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE) {
+            Ok(m) => {
+                m.connect_changed(|_, file, _, evento| {
+                    let Some(percorso) = file.path() else { return };
+                    match evento {
+                        // Una cartella nuova non dice quando è finita: si aspetta un po'.
+                        gio::FileMonitorEvent::Created if percorso.is_dir() => accogli_fra(percorso, 3),
+                        // Un file nuovo si prende quando chi lo scrive ha finito.
+                        gio::FileMonitorEvent::Created => {
+                            IN_ARRIVO.with_borrow_mut(|a| a.insert(percorso));
+                        }
+                        gio::FileMonitorEvent::ChangesDoneHint => {
+                            if IN_ARRIVO.with_borrow_mut(|a| a.remove(&percorso)) {
+                                accogli_fra(percorso, 1);
+                            }
+                        }
+                        gio::FileMonitorEvent::MovedIn => accogli_fra(percorso, 1),
+                        _ => {}
+                    }
+                });
+                sorveglianti.push(m);
+            }
+            Err(e) => eprintln!("Stiva non riesce a guardare il desktop: {e}"),
+        }
+    }
+    SORVEGLIANTI.with_borrow_mut(|s| *s = sorveglianti);
+}
+
+fn accogli_fra(percorso: PathBuf, secondi: u32) {
+    glib::timeout_add_seconds_local_once(secondi, move || accogli(&percorso));
+}
+
+/// Un file nuovo del desktop va nel riquadro dei file nuovi, se ce n'è uno.
+fn accogli(percorso: &Path) {
+    let nome = percorso.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    // Nascosti, a metà (download, salvataggi) o rimessi lì da Stiva: restano dove sono.
+    const A_META: &[&str] = &[".part", ".crdownload", ".tmp", ".download", ".partial", "~"];
+    if nome.starts_with('.')
+        || A_META.iter().any(|f| nome.ends_with(f))
+        || RIMESSI.with_borrow(|r| r.contains(percorso))
+        || percorso.symlink_metadata().is_err()
+        || percorso.parent() != scrivania().as_deref()
+    {
+        return;
+    }
+    let Some(numero) = impostazioni().nuovi() else { return };
+    let riquadro = aperti().into_iter().find(|r| r.numero == numero && !r.voci.borrow().dischi());
+    if let Some(r) = riquadro {
+        r.aggiungi([gio::File::for_path(percorso).uri().to_string()]);
     }
 }
 
@@ -128,6 +237,12 @@ fn crea(app: &gtk::Application, numero: u32) {
         pagine,
         vuoto,
         piu: bottone("list-add-symbolic"),
+        vista: bottone("view-grid-symbolic"),
+        corpo: gtk::Box::new(gtk::Orientation::Vertical, 0),
+    });
+    RIQUADRI.with_borrow_mut(|r| {
+        r.retain(|w| w.strong_count() > 0);
+        r.push(Rc::downgrade(&riquadro));
     });
 
     // Dischi e programmi da aggiungere: un campo per cercare e l'elenco.
@@ -252,6 +367,19 @@ fn crea(app: &gtk::Application, numero: u32) {
         }
     });
 
+    // Griglia, elenco, dettagli: un clic passa alla vista dopo.
+    let vista = riquadro.vista.clone();
+    vista.add_css_class("stiva-rado");
+    vista.connect_clicked({
+        let riquadro = riquadro.clone();
+        move |_| {
+            let dopo = riquadro.voci.borrow().vista().seguente();
+            riquadro.voci.borrow_mut().imposta_vista(dopo);
+            riquadro.salva();
+            riquadro.mostra();
+        }
+    });
+
     // Due clic: il primo chiede conferma, andarsene con il puntatore la ritira.
     let elimina = bottone("user-trash-symbolic");
     elimina.add_css_class("stiva-rado");
@@ -260,13 +388,15 @@ fn crea(app: &gtk::Application, numero: u32) {
     testata.add_css_class("stiva-testata");
     testata.append(&nome);
     testata.append(&rinomina);
+    testata.append(&vista);
     testata.append(&disco);
     testata.append(&elimina);
     testata.append(&altro);
     testata.append(&piu);
 
-    let corpo = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let corpo = riquadro.corpo.clone();
     corpo.add_css_class("stiva-riquadro");
+    riquadro.colora(&impostazioni());
     corpo.set_size_request(230, 150);
     // Solo la testata fa da maniglia: su Wayland solo il compositore può spostare.
     corpo.append(&gtk::WindowHandle::builder().child(&testata).build());
@@ -448,14 +578,32 @@ impl Riquadro {
         let spostato = gio::File::for_uri(uri).path().filter(|p| p.parent() == Some(&deposito()));
         if let (Some(p), Some(s)) = (spostato, scrivania())
             && p.symlink_metadata().is_ok()
-            && let Err(e) = sposta(&p, &s)
         {
-            eprintln!("Stiva non riesce a rimettere {} sul desktop: {e}", p.display());
-            return false;
+            match sposta(&p, &s) {
+                // Torna sul desktop: non è un file nuovo da riprendere.
+                Ok(arrivo) => {
+                    RIMESSI.with_borrow_mut(|r| r.insert(arrivo.clone()));
+                    glib::timeout_add_seconds_local_once(10, move || {
+                        RIMESSI.with_borrow_mut(|r| r.remove(&arrivo));
+                    });
+                }
+                Err(e) => {
+                    eprintln!("Stiva non riesce a rimettere {} sul desktop: {e}", p.display());
+                    return false;
+                }
+            }
         }
         self.voci.borrow_mut().togli(uri);
         self.salva();
         true
+    }
+
+    /// Il colore scelto nella Plancia per questo riquadro.
+    fn colora(&self, imp: &Impostazioni) {
+        for c in COLORI {
+            self.corpo.remove_css_class(&format!("stiva-{c}"));
+        }
+        self.corpo.add_css_class(&format!("stiva-{}", imp.colore(self.numero)));
     }
 
     fn salva(&self) {
@@ -483,33 +631,75 @@ impl Riquadro {
         } else {
             "Trascina qui file e cartelle.\nPer dischi e programmi premi +."
         });
+        let vista = self.voci.borrow().vista();
+        self.vista.set_icon_name(match vista {
+            Vista::Griglia => "view-grid-symbolic",
+            Vista::Elenco => "view-list-bullet-symbolic",
+            Vista::Dettagli => "view-list-symbolic",
+        });
+        // A griglia più voci per riga; nelle altre viste una riga per voce.
+        let righe = vista != Vista::Griglia;
+        self.griglia.set_min_children_per_line(if righe { 1 } else { 2 });
+        self.griglia.set_max_children_per_line(if righe { 1 } else { 12 });
+        if righe {
+            self.griglia.add_css_class("stiva-righe");
+        } else {
+            self.griglia.remove_css_class("stiva-righe");
+        }
         self.griglia.remove_all();
         let elenco = self.visibili();
         for uri in &elenco {
-            self.griglia.append(&self.casella(uri, !dischi));
+            self.griglia.append(&self.casella(uri, !dischi, vista));
         }
         self.pagine.set_visible_child_name(if elenco.is_empty() { "vuoto" } else { "voci" });
     }
 
-    fn casella(self: &Rc<Self>, uri: &str, si_toglie: bool) -> gtk::Overlay {
+    fn casella(self: &Rc<Self>, uri: &str, si_toglie: bool, vista: Vista) -> gtk::Overlay {
         let (nome, icona) = descrivi(uri);
         let testo = etichetta(&nome);
-        testo.set_xalign(0.5);
-        testo.set_justify(gtk::Justification::Center);
-        testo.set_wrap(true);
-        testo.set_wrap_mode(pango::WrapMode::WordChar);
-        testo.set_lines(2);
-        testo.set_width_chars(9);
-        testo.set_max_width_chars(9);
-        let dentro = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        dentro.append(&immagine(icona.as_ref(), 48));
-        dentro.append(&testo);
+        let dentro = match vista {
+            Vista::Griglia => {
+                testo.set_xalign(0.5);
+                testo.set_justify(gtk::Justification::Center);
+                testo.set_wrap(true);
+                testo.set_wrap_mode(pango::WrapMode::WordChar);
+                testo.set_lines(2);
+                testo.set_width_chars(9);
+                testo.set_max_width_chars(9);
+                let dentro = gtk::Box::new(gtk::Orientation::Vertical, 4);
+                dentro.append(&immagine(icona.as_ref(), 48));
+                dentro.append(&testo);
+                dentro
+            }
+            Vista::Elenco => {
+                let dentro = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                dentro.append(&immagine(icona.as_ref(), 24));
+                dentro.append(&testo);
+                dentro
+            }
+            Vista::Dettagli => {
+                let sotto = etichetta(&dettagli(uri));
+                sotto.add_css_class("stiva-sotto");
+                let testi = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                testi.set_valign(gtk::Align::Center);
+                testi.append(&testo);
+                testi.append(&sotto);
+                let dentro = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                dentro.append(&immagine(icona.as_ref(), 32));
+                dentro.append(&testi);
+                dentro
+            }
+        };
+        // Lo spazio per la × a destra, che nelle righe sta sopra la fine del nome.
+        if vista != Vista::Griglia && si_toglie {
+            dentro.set_margin_end(22);
+        }
 
         let togli = gtk::Button::from_icon_name("window-close-symbolic");
         togli.add_css_class("circular");
         togli.add_css_class("stiva-togli");
         togli.set_halign(gtk::Align::End);
-        togli.set_valign(gtk::Align::Start);
+        togli.set_valign(if vista == Vista::Griglia { gtk::Align::Start } else { gtk::Align::Center });
         let riquadro = self.clone();
         let uri = uri.to_string();
         let uri_togli = uri.clone();
@@ -635,6 +825,47 @@ fn descrivi(uri: &str) -> (String, Option<gio::Icon>) {
             (nome.unwrap_or_else(|| uri.to_string()), None)
         }
     }
+}
+
+/// La riga sotto il nome nella vista a dettagli: per un file tipo, dimensione e data,
+/// per un disco lo spazio libero, per un programma la sua descrizione.
+fn dettagli(uri: &str) -> String {
+    let file = gio::File::for_uri(uri);
+    if dischi().iter().any(|d| d.1 == uri) {
+        let info = file.query_filesystem_info("filesystem::size,filesystem::free", gio::Cancellable::NONE);
+        return match info {
+            Ok(i) if i.has_attribute("filesystem::size") => format!(
+                "{} liberi su {}",
+                glib::format_size(i.attribute_uint64("filesystem::free")),
+                glib::format_size(i.attribute_uint64("filesystem::size"))
+            ),
+            _ => "Disco".to_string(),
+        };
+    }
+    if let Some(p) = programma(&file) {
+        return p.description().map_or_else(|| "Programma".to_string(), |d| d.to_string());
+    }
+    let info = file.query_info(
+        "standard::content-type,standard::type,standard::size,time::modified",
+        gio::FileQueryInfoFlags::NONE,
+        gio::Cancellable::NONE,
+    );
+    let Ok(info) = info else {
+        return "Non c'è più".to_string();
+    };
+    let mut parti = Vec::new();
+    if info.file_type() == gio::FileType::Directory {
+        parti.push("Cartella".to_string());
+    } else {
+        if let Some(tipo) = info.content_type() {
+            parti.push(gio::content_type_get_description(&tipo).to_string());
+        }
+        parti.push(glib::format_size(info.size().max(0) as u64).to_string());
+    }
+    if let Some(data) = info.modification_date_time().and_then(|d| d.to_local().ok()).and_then(|d| d.format("%d/%m/%Y %H:%M").ok()) {
+        parti.push(data.to_string());
+    }
+    parti.join(" · ")
 }
 
 /// I dischi e le cartelle di rete montati adesso, come li mostra File.
