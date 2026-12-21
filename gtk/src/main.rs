@@ -4,6 +4,7 @@
 mod comandi;
 mod finestra;
 mod impostazioni;
+mod ricerca;
 mod voci;
 
 fn main() -> gtk::glib::ExitCode {

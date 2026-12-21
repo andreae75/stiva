@@ -31,6 +31,11 @@ per GTK e GNOME (PecoFence è tutto costruito su Windows) e non contiene codice 
 - **Cartella dal vivo**: un riquadro può mostrare una cartella invece delle sue voci. Si aggiorna
   da solo; doppio clic su una sottocartella per entrarci, la freccia (o il tasto «indietro» del
   mouse) per tornare su. I file trascinati lì e quelli presi dalle sue regole vanno nella cartella.
+- **Riquadro intelligente**: mostra i file trovati da una ricerca salvata, aggiornata da sola,
+  e i file restano dove sono. Per esempio `dove=scaricati; giorni=7` (scaricati nell'ultima
+  settimana), `dove=casa; oltre=1G` (i file grandi) o `dove=casa; giorni=30; regole=image/*`.
+  Si possono combinare `dove` (anche più posti, separati da virgole), `giorni`, `oltre`, `regole`
+  e `sottocartelle=no`. Non entra nelle cartelle nascoste né in altri dischi montati dentro.
 - **Colore, trasparenza e grandezza delle icone** per ogni riquadro. Il colore «come il sistema»
   segue il tema chiaro o scuro di GNOME.
 - **Blocca**: i riquadri non si spostano e non si ridimensionano più per sbaglio.
@@ -38,7 +43,7 @@ per GTK e GNOME (PecoFence è tutto costruito su Windows) e non contiene codice 
 - Una sola copia alla volta: aprirla ancora non fa altri riquadri.
 
 I pulsanti della testata compaiono quando ci passi sopra il mouse. Colori, trasparenza, icone,
-cartelle, regole, riquadro dei documenti nuovi e blocco si scelgono nella
+cartelle, regole, ricerche, riquadro dei documenti nuovi e blocco si scelgono nella
 [Plancia](https://github.com/andreae75/plancia) (pagina Stiva) o con `stiva imposta`; Stiva li
 applica subito, senza riavviarla.
 
@@ -51,6 +56,7 @@ stiva aggiungi 2 ~/Documenti/x.pdf # una voce nel riquadro 2
 stiva vista 2 dettagli
 stiva imposta regole_2 "*.pdf, docx"
 stiva imposta cartella_3 ~/Scaricati
+stiva imposta ricerca_4 "dove=scaricati; giorni=7"
 stiva esporta ~/disposizione.stiva # riquadri, posizioni e impostazioni in un file
 stiva importa ~/disposizione.stiva # li rimette (prima salva com'era in ~/.config/stiva/copie/)
 stiva aiuto                        # tutti i comandi
@@ -67,6 +73,8 @@ Stiva aperta si accorge da sola dei cambiamenti; dopo `importa` riapre i riquadr
   le scambierebbe per riquadri.
 - Un documento creato direttamente sul desktop (per esempio «Nuovo documento») passa nel suo
   riquadro dopo un secondo, anche se gli stai ancora cambiando nome.
+- Il riquadro intelligente si accorge subito dei file nuovi nei posti di partenza; quelli nelle
+  sottocartelle compaiono al giro successivo (ogni dieci minuti). Mostra al massimo 300 file.
 - Il filtro, l'ingresso nelle sottocartelle e lo spostamento con i riquadri bloccati non sono
   stati provati con mouse e tastiera veri, solo nel codice.
 - Provato solo su **Ubuntu 26.04 con GNOME 50, Wayland**, con un solo schermo. Non provato con X11,
@@ -102,14 +110,14 @@ Se cambia solo il programma, basta spegnere e riaccendere l'estensione, con una 
   riga; una riga `#! dischi` fa del riquadro quello dei dischi, `#! vista elenco` (o `dettagli`)
   sceglie la vista.
 - `~/.config/stiva/impostazioni.ini`, gruppo `[Stiva]`: `nuovi=N`, `blocca=true`, e per ogni
-  riquadro `colore_N`, `trasparenza_N`, `icone_N`, `regole_N`, `cartella_N`.
+  riquadro `colore_N`, `trasparenza_N`, `icone_N`, `regole_N`, `cartella_N`, `ricerca_N`.
 - `~/.config/stiva/posizioni/N`: `x y larghezza altezza`.
 - `~/Stiva`: i file presi dal desktop.
 
 ## Com'è fatto
 
 - `gtk/`: il programma, GTK4 in Rust. `voci.rs` legge e scrive i riquadri, `impostazioni.rs` le
-  impostazioni e le regole, `finestra.rs` disegna i riquadri, `comandi.rs` è la riga di comando.
+  impostazioni e le regole, `ricerca.rs` il riquadro intelligente, `finestra.rs` disegna i riquadri, `comandi.rs` è la riga di comando.
 - `estensione/`: l'estensione di GNOME Shell. Lancia il programma, tiene le finestre in fondo,
   nasconde dal dock e ricorda i posti; ha anche l'icona nella barra.
 - `prove/prova.sh cartella`: una prova senza toccare la sessione vera. Avvia una GNOME Shell senza

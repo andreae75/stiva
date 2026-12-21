@@ -5,11 +5,13 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib, pango};
 
 use crate::impostazioni::{COLORI, Impostazioni, risponde};
+use crate::ricerca::{self, Ricerca};
 use crate::voci::{Vista, Voci, libero, numeri, sposta};
 
 const CSS: &str = "
@@ -78,6 +80,13 @@ struct Riquadro {
     /// Chi guarda la cartella mostrata, per vederne i cambiamenti.
     guardia: RefCell<Option<(PathBuf, gio::FileMonitor)>>,
     da_ridisegnare: Cell<bool>,
+    /// Il riquadro intelligente: la ricerca fatta e i suoi risultati (o perché non va).
+    risultati: RefCell<Option<(String, Result<Vec<String>, String>)>>,
+    cercando: Cell<bool>,
+    /// La ricerca è cambiata mentre ne girava una: va rifatta alla fine.
+    ancora: Cell<bool>,
+    /// Chi guarda i posti della ricerca, e il giro che la rifà ogni tanto.
+    guardie_ricerca: RefCell<Option<(String, Vec<gio::FileMonitor>, Option<glib::SourceId>)>>,
     chiuso: Cell<bool>,
     finestra: glib::WeakRef<gtk::ApplicationWindow>,
 }
@@ -312,7 +321,11 @@ fn accogli(percorso: &Path) {
     } else {
         gio::content_type_guess(Some(percorso), None::<&[u8]>).0.to_string()
     };
-    let candidati: Vec<Rc<Riquadro>> = aperti().into_iter().filter(|r| !r.voci.borrow().dischi()).collect();
+    // I riquadri dei dischi e quelli intelligenti non prendono file.
+    let candidati: Vec<Rc<Riquadro>> = aperti()
+        .into_iter()
+        .filter(|r| !r.voci.borrow().dischi() && imp.ricerca(r.numero).is_none())
+        .collect();
     let scelto = candidati
         .iter()
         .find(|r| risponde(&imp.regole(r.numero), &nome, &tipo))
@@ -408,6 +421,10 @@ fn crea(app: &gtk::Application, numero: u32) {
         dentro: RefCell::default(),
         guardia: RefCell::default(),
         da_ridisegnare: Cell::new(false),
+        risultati: RefCell::default(),
+        cercando: Cell::new(false),
+        ancora: Cell::new(false),
+        guardie_ricerca: RefCell::default(),
         chiuso: Cell::new(false),
         finestra: glib::WeakRef::new(),
     });
@@ -628,11 +645,12 @@ fn crea(app: &gtk::Application, numero: u32) {
         let riquadro = riquadro.clone();
         move |_, valore, _, _| {
             let Ok(file) = valore.get::<gdk::FileList>() else { return false };
-            if riquadro.voci.borrow().dischi() {
+            let imp = impostazioni();
+            if riquadro.voci.borrow().dischi() || imp.ricerca(riquadro.numero).is_some() {
                 return false;
             }
             // Nel riquadro di una cartella i file vanno nella cartella.
-            if let Some(c) = riquadro.cartella_mostrata(&impostazioni()) {
+            if let Some(c) = riquadro.cartella_mostrata(&imp) {
                 for f in file.files().iter().filter_map(|f| f.path()) {
                     if f.parent() != Some(c.as_path())
                         && let Err(e) = muovi(&f, &c)
@@ -663,6 +681,7 @@ fn crea(app: &gtk::Application, numero: u32) {
             if origine == riquadro.numero.to_string()
                 || riquadro.voci.borrow().dischi()
                 || impostazioni().cartella(riquadro.numero).is_some()
+                || impostazioni().ricerca(riquadro.numero).is_some()
             {
                 return false;
             }
@@ -701,6 +720,7 @@ fn crea(app: &gtk::Application, numero: u32) {
         move |_| {
             riquadro.chiuso.set(true);
             riquadro.guardia.take();
+            riquadro.prepara_ricerca(None);
         }
     });
     // Scrivere nel riquadro filtra le voci; Ctrl+F apre il filtro, Esc lo chiude.
@@ -944,10 +964,101 @@ impl Riquadro {
         }
     }
 
-    /// Quello che si vede: i dischi montati, il contenuto della cartella, oppure le voci.
-    fn visibili(&self, cartella: Option<&Path>) -> Vec<String> {
+    /// Il riquadro intelligente: guarda i posti della ricerca, la rifà ogni dieci minuti
+    /// (i «giorni» passano) e la prima volta la fa subito. `None` smette.
+    fn prepara_ricerca(self: &Rc<Self>, ricerca: Option<&str>) {
+        if self.guardie_ricerca.borrow().as_ref().map(|g| g.0.as_str()) == ricerca {
+            return;
+        }
+        if let Some((_, _, Some(giro))) = self.guardie_ricerca.take() {
+            giro.remove();
+        }
+        let Some(testo) = ricerca else {
+            self.risultati.take();
+            return;
+        };
+        let mut guardie = Vec::new();
+        if let Ok(r) = Ricerca::leggi(testo) {
+            for posto in ricerca::da_guardare(&r) {
+                let Ok(m) = gio::File::for_path(posto).monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
+                else {
+                    continue;
+                };
+                let debole = Rc::downgrade(self);
+                m.connect_changed(move |_, _, _, _| {
+                    let Some(r) = debole.upgrade() else { return };
+                    // Mentre si scarica un file arrivano tanti avvisi: si cerca una volta, dopo.
+                    if !r.da_ridisegnare.replace(true) {
+                        glib::timeout_add_local_once(Duration::from_secs(2), move || {
+                            r.da_ridisegnare.set(false);
+                            r.cerca_ora();
+                        });
+                    }
+                });
+                guardie.push(m);
+            }
+        }
+        let debole = Rc::downgrade(self);
+        let giro = glib::timeout_add_local(Duration::from_secs(600), move || match debole.upgrade() {
+            Some(r) if !r.chiuso.get() => {
+                r.cerca_ora();
+                glib::ControlFlow::Continue
+            }
+            _ => glib::ControlFlow::Break,
+        });
+        self.guardie_ricerca.replace(Some((testo.to_string(), guardie, Some(giro))));
+        self.cerca_ora();
+    }
+
+    /// Rifà la ricerca in un altro thread (può guardare molte cartelle) e poi ridisegna.
+    fn cerca_ora(self: &Rc<Self>) {
+        let Some(testo) = impostazioni().ricerca(self.numero) else { return };
+        if self.cercando.replace(true) {
+            self.ancora.set(true);
+            return;
+        }
+        let debole = Rc::downgrade(self);
+        glib::MainContext::default().spawn_local(async move {
+            let cercata = testo.clone();
+            let esito = gio::spawn_blocking(move || Ricerca::leggi(&cercata).map(|r| r.cerca())).await;
+            let Some(r) = debole.upgrade() else { return };
+            r.cercando.set(false);
+            let risultati = match esito {
+                Ok(Ok(trovati)) => Ok(trovati.into_iter().map(|p| gio::File::for_path(p).uri().to_string()).collect()),
+                Ok(Err(e)) => Err(e),
+                Err(_) => Err("la ricerca si è fermata".to_string()),
+            };
+            r.risultati.replace(Some((testo, risultati)));
+            if r.chiuso.get() {
+                return;
+            }
+            r.mostra();
+            if r.ancora.replace(false) {
+                r.cerca_ora();
+            }
+        });
+        self.mostra_attesa();
+    }
+
+    /// «Cerco…» se il riquadro non ha ancora niente da mostrare.
+    fn mostra_attesa(&self) {
+        if self.mostrati.borrow().is_empty() {
+            self.vuoto.set_label("Cerco…");
+            self.pagine.set_visible_child_name("vuoto");
+        }
+    }
+
+    /// Quello che si vede: i dischi montati, i file trovati, il contenuto della cartella,
+    /// oppure le voci.
+    fn visibili(&self, cartella: Option<&Path>, ricerca: Option<&str>) -> Vec<String> {
         if self.voci.borrow().dischi() {
             return dischi().into_iter().map(|d| d.1).collect();
+        }
+        if let Some(r) = ricerca {
+            return match self.risultati.borrow().as_ref() {
+                Some((fatta, Ok(trovati))) if fatta == r => trovati.clone(),
+                _ => Vec::new(),
+            };
         }
         if let Some(c) = cartella {
             return contenuto(c);
@@ -959,12 +1070,14 @@ impl Riquadro {
     fn mostra(self: &Rc<Self>) {
         let imp = impostazioni();
         let dischi = self.voci.borrow().dischi();
-        let cartella = if dischi { None } else { self.cartella_mostrata(&imp) };
+        let ricerca = if dischi { None } else { imp.ricerca(self.numero) };
+        self.prepara_ricerca(ricerca.as_deref());
+        let cartella = if dischi || ricerca.is_some() { None } else { self.cartella_mostrata(&imp) };
         self.guarda(cartella.as_deref());
-        // Le voci sono del riquadro solo se non mostra dischi o una cartella.
-        let proprie = !dischi && cartella.is_none();
+        // Le voci sono del riquadro solo se non mostra dischi, una ricerca o una cartella.
+        let proprie = !dischi && cartella.is_none() && ricerca.is_none();
         self.piu.set_visible(proprie);
-        self.disco.set_visible(cartella.is_none() || dischi);
+        self.disco.set_visible(dischi || (cartella.is_none() && ricerca.is_none()));
         self.su.set_visible(!dischi && self.dentro.borrow().is_some());
 
         let mut titolo = self.voci.borrow().titolo().to_string();
@@ -975,8 +1088,18 @@ impl Riquadro {
         }
         self.titolo.set_label(&titolo);
 
+        let errore = match (&ricerca, self.risultati.borrow().as_ref()) {
+            (Some(r), Some((fatta, Err(e)))) if fatta == r => Some(format!("La ricerca non va:\n{e}")),
+            _ => None,
+        };
         self.vuoto.set_label(if dischi {
             "Nessun disco montato."
+        } else if let Some(e) = &errore {
+            e
+        } else if ricerca.is_some() && self.cercando.get() {
+            "Cerco…"
+        } else if ricerca.is_some() {
+            "Nessun file trovato."
         } else if cartella.is_some() {
             "La cartella è vuota."
         } else {
@@ -1000,7 +1123,7 @@ impl Riquadro {
         }
         let lato = imp.lato_icone(self.numero);
         self.griglia.remove_all();
-        let elenco = self.visibili(cartella.as_deref());
+        let elenco = self.visibili(cartella.as_deref(), ricerca.as_deref());
         let mut mostrati = Vec::with_capacity(elenco.len());
         for uri in &elenco {
             let (nome, icona) = descrivi(uri);

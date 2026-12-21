@@ -13,6 +13,7 @@
 //! - `icone_<n>`: `piccole`, `normali`, `grandi`.
 //! - `regole_<n>`: i file nuovi del desktop che vanno lì, come `*.pdf, *.docx, image/*`.
 //! - `cartella_<n>`: il riquadro mostra dal vivo questa cartella invece delle sue voci.
+//! - `ricerca_<n>`: il riquadro mostra i file trovati da questa ricerca (vedi `ricerca.rs`).
 
 use std::fs;
 use std::io;
@@ -102,6 +103,11 @@ impl Impostazioni {
             None => PathBuf::from(testo),
         };
         percorso.is_absolute().then_some(percorso)
+    }
+
+    /// La ricerca salvata del riquadro intelligente (vedi `ricerca.rs`), se ne ha una.
+    pub fn ricerca(&self, numero: u32) -> Option<String> {
+        self.valore(&format!("ricerca_{numero}")).map(str::to_string)
     }
 
     /// Le regole del riquadro: i modelli separati da virgole o spazi.

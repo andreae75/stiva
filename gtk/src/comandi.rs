@@ -30,7 +30,8 @@ Senza comando apre i riquadri (di solito lo fa l'estensione di GNOME).
   ricarica                       riapre i riquadri dai file
 
 Impostazioni: nuovi=N, blocca=true|false, e per il riquadro N
-colore_N, trasparenza_N, icone_N, regole_N (come \"*.pdf, docx, image/*\"), cartella_N.";
+colore_N, trasparenza_N, icone_N, regole_N (come \"*.pdf, docx, image/*\"), cartella_N,
+ricerca_N (riquadro intelligente, come \"dove=scaricati; giorni=7\" o \"dove=casa; oltre=1G\").";
 
 /// I nomi dei comandi: un primo argomento che non è uno di questi va a GTK.
 pub const COMANDI: &[&str] = &[
@@ -190,6 +191,9 @@ fn elenco() {
         let mut cosa = Vec::new();
         if voci.dischi() {
             cosa.push("dischi".to_string());
+        }
+        if let Some(r) = imp.ricerca(n) {
+            cosa.push(format!("ricerca {r}"));
         }
         if let Some(c) = imp.cartella(n) {
             cosa.push(format!("cartella {}", c.display()));
